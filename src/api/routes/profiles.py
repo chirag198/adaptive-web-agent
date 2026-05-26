@@ -213,3 +213,46 @@ async def delete_resume(
 
     flag_modified(profile, "profile_data")
     await db.flush()
+
+
+# ---------- Company career sources (per-user list) ----------
+
+
+@router.get("/me/company-sources")
+async def get_company_sources(
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    profile = await _get_default_profile(db, user.user_id)
+    data = profile.profile_data or {}
+    return {"company_sources": data.get("company_sources") or []}
+
+
+@router.put("/me/company-sources")
+async def set_company_sources(
+    payload: dict,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    raw = payload.get("company_sources") or []
+    if not isinstance(raw, list):
+        raise HTTPException(400, "company_sources must be a list of strings")
+    allowed = {"greenhouse", "lever", "ashby", "smartrecruiters", "sr"}
+    cleaned: list[str] = []
+    for item in raw:
+        if not isinstance(item, str) or ":" not in item:
+            continue
+        provider, token = item.split(":", 1)
+        provider = provider.strip().lower()
+        token = token.strip()
+        if provider in allowed and token:
+            cleaned.append(f"{provider}:{token}")
+    profile = await _get_default_profile(db, user.user_id)
+    data = dict(profile.profile_data or {})
+    data["company_sources"] = cleaned
+    profile.profile_data = data
+    from sqlalchemy.orm.attributes import flag_modified
+
+    flag_modified(profile, "profile_data")
+    await db.flush()
+    return {"company_sources": cleaned}

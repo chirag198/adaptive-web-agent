@@ -289,14 +289,433 @@ class StubScanner(SourceScanner):
         ]
 
 
+# ---------- Adzuna (50+ countries, free key) ----------
+
+_ADZUNA_COUNTRY = {
+    "germany": "de", "deutschland": "de", "de": "de",
+    "netherlands": "nl", "holland": "nl", "nl": "nl",
+    "poland": "pl", "polska": "pl", "pl": "pl",
+    "dubai": "ae", "uae": "ae", "united arab emirates": "ae",
+    "uk": "gb", "united kingdom": "gb", "england": "gb",
+    "usa": "us", "united states": "us", "us": "us",
+    "france": "fr", "spain": "es", "italy": "it", "austria": "at",
+    "switzerland": "ch", "belgium": "be", "ireland": "ie", "india": "in",
+    "australia": "au", "canada": "ca", "singapore": "sg", "brazil": "br",
+}
+
+
+class AdzunaScanner(SourceScanner):
+    """Adzuna public Search API (https://developer.adzuna.com).
+
+    Requires ADZUNA_APP_ID + ADZUNA_APP_KEY. Free tier: 250 calls/month/IP.
+    Locations are mapped to country codes (de/nl/pl/ae/...).
+    """
+
+    source = "adzuna"
+    API = "https://api.adzuna.com/v1/api/jobs/{country}/search/1"
+
+    def __init__(self, app_id: str, app_key: str):
+        self.app_id = app_id
+        self.app_key = app_key
+
+    async def search(self, query: str, location: str | None = None, limit: int = 25) -> list[dict]:
+        import httpx
+
+        country = "gb"  # default
+        if location:
+            country = _ADZUNA_COUNTRY.get(location.lower().strip(), "gb")
+
+        params = {
+            "app_id": self.app_id,
+            "app_key": self.app_key,
+            "results_per_page": min(limit, 50),
+            "what": query or "",
+            "content-type": "application/json",
+        }
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as cx:
+                r = await cx.get(self.API.format(country=country), params=params)
+                r.raise_for_status()
+                payload = r.json()
+        except Exception as e:
+            logger.warning("adzuna_fetch_failed", country=country, error=str(e))
+            return []
+
+        out: list[dict] = []
+        for item in payload.get("results", []) or []:
+            if not isinstance(item, dict):
+                continue
+            out.append(
+                {
+                    "external_id": f"adzuna-{item.get('id')}",
+                    "title": item.get("title"),
+                    "company": (item.get("company") or {}).get("display_name") or "Unknown",
+                    "url": item.get("redirect_url"),
+                    "location": (item.get("location") or {}).get("display_name") or country.upper(),
+                    "description": (item.get("description") or "")[:5000],
+                    "salary_min": int(item["salary_min"]) if item.get("salary_min") else None,
+                    "salary_max": int(item["salary_max"]) if item.get("salary_max") else None,
+                    "remote_type": "remote" if "remote" in (item.get("title") or "").lower() else None,
+                    "application_url": item.get("redirect_url"),
+                }
+            )
+            if len(out) >= limit:
+                break
+        return out
+
+
+# ---------- Per-company career pages (Greenhouse, Lever, Ashby, SmartRecruiters) ----------
+
+
+class GreenhouseScanner(SourceScanner):
+    """Greenhouse public job board API.
+
+    URL form: https://boards-api.greenhouse.io/v1/boards/{token}/jobs?content=true
+    Examples of tokens: airbnb, stripe, figma, anthropic, openai, instacart.
+    """
+
+    source = "greenhouse"
+
+    def __init__(self, company_token: str):
+        self.company_token = company_token
+        self.source = f"greenhouse:{company_token}"
+        self._url = f"https://boards-api.greenhouse.io/v1/boards/{company_token}/jobs"
+
+    async def search(self, query: str, location: str | None = None, limit: int = 25) -> list[dict]:
+        import httpx
+
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as cx:
+                r = await cx.get(self._url, params={"content": "true"})
+                r.raise_for_status()
+                payload = r.json()
+        except Exception as e:
+            logger.warning("greenhouse_fetch_failed", company=self.company_token, error=str(e))
+            return []
+
+        q = (query or "").lower()
+        out: list[dict] = []
+        for item in payload.get("jobs", []) or []:
+            title = item.get("title") or ""
+            content = item.get("content") or ""
+            departments = ", ".join(d.get("name", "") for d in (item.get("departments") or []))
+            haystack = f"{title} {content} {departments}".lower()
+            if q and q not in haystack and not any(w in haystack for w in q.split() if len(w) > 2):
+                continue
+            loc_obj = item.get("location") or {}
+            item_loc = loc_obj.get("name") or ""
+            if not _location_matches(item_loc, location):
+                continue
+            out.append(
+                {
+                    "external_id": f"greenhouse-{self.company_token}-{item.get('id')}",
+                    "title": title,
+                    "company": self.company_token.replace("-", " ").title(),
+                    "url": item.get("absolute_url"),
+                    "location": item_loc or "Various",
+                    "description": _strip_html(content)[:5000],
+                    "remote_type": "remote" if "remote" in item_loc.lower() else None,
+                    "application_url": item.get("absolute_url"),
+                }
+            )
+            if len(out) >= limit:
+                break
+        return out
+
+
+class LeverScanner(SourceScanner):
+    """Lever public postings API.
+
+    URL form: https://api.lever.co/v0/postings/{company}?mode=json
+    Examples: netflix, github, eventbrite, mozilla.
+    """
+
+    source = "lever"
+
+    def __init__(self, company_token: str):
+        self.company_token = company_token
+        self.source = f"lever:{company_token}"
+        self._url = f"https://api.lever.co/v0/postings/{company_token}"
+
+    async def search(self, query: str, location: str | None = None, limit: int = 25) -> list[dict]:
+        import httpx
+
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as cx:
+                r = await cx.get(self._url, params={"mode": "json"})
+                r.raise_for_status()
+                payload = r.json()
+        except Exception as e:
+            logger.warning("lever_fetch_failed", company=self.company_token, error=str(e))
+            return []
+
+        q = (query or "").lower()
+        out: list[dict] = []
+        for item in payload if isinstance(payload, list) else []:
+            title = item.get("text") or ""
+            description = item.get("descriptionPlain") or item.get("description") or ""
+            categories = item.get("categories") or {}
+            tags = " ".join(str(v) for v in categories.values())
+            haystack = f"{title} {description} {tags}".lower()
+            if q and q not in haystack and not any(w in haystack for w in q.split() if len(w) > 2):
+                continue
+            item_loc = categories.get("location") or ""
+            if not _location_matches(item_loc, location):
+                continue
+            out.append(
+                {
+                    "external_id": f"lever-{self.company_token}-{item.get('id')}",
+                    "title": title,
+                    "company": self.company_token.replace("-", " ").title(),
+                    "url": item.get("hostedUrl") or item.get("applyUrl"),
+                    "location": item_loc or "Various",
+                    "description": _strip_html(description)[:5000],
+                    "job_type": categories.get("commitment"),
+                    "remote_type": "remote" if "remote" in item_loc.lower() else None,
+                    "application_url": item.get("applyUrl") or item.get("hostedUrl"),
+                }
+            )
+            if len(out) >= limit:
+                break
+        return out
+
+
+class AshbyScanner(SourceScanner):
+    """Ashby public job-board API.
+
+    URL form: https://api.ashbyhq.com/posting-api/job-board/{org}
+    Examples: notion, ramp, vercel, linear, posthog.
+    """
+
+    source = "ashby"
+
+    def __init__(self, company_token: str):
+        self.company_token = company_token
+        self.source = f"ashby:{company_token}"
+        self._url = f"https://api.ashbyhq.com/posting-api/job-board/{company_token}"
+
+    async def search(self, query: str, location: str | None = None, limit: int = 25) -> list[dict]:
+        import httpx
+
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as cx:
+                r = await cx.get(self._url, params={"includeCompensation": "true"})
+                r.raise_for_status()
+                payload = r.json()
+        except Exception as e:
+            logger.warning("ashby_fetch_failed", company=self.company_token, error=str(e))
+            return []
+
+        q = (query or "").lower()
+        out: list[dict] = []
+        for item in payload.get("jobs", []) or []:
+            title = item.get("title") or ""
+            description = item.get("descriptionPlain") or ""
+            department = item.get("department") or ""
+            haystack = f"{title} {description} {department}".lower()
+            if q and q not in haystack and not any(w in haystack for w in q.split() if len(w) > 2):
+                continue
+            item_loc = item.get("location") or ""
+            if not _location_matches(item_loc, location):
+                continue
+            out.append(
+                {
+                    "external_id": f"ashby-{self.company_token}-{item.get('id')}",
+                    "title": title,
+                    "company": self.company_token.replace("-", " ").title(),
+                    "url": item.get("jobUrl") or item.get("applyUrl"),
+                    "location": item_loc or "Various",
+                    "description": description[:5000],
+                    "remote_type": "remote" if item.get("isRemote") else None,
+                    "application_url": item.get("applyUrl") or item.get("jobUrl"),
+                }
+            )
+            if len(out) >= limit:
+                break
+        return out
+
+
+class SmartRecruitersScanner(SourceScanner):
+    """SmartRecruiters public postings API.
+
+    URL form: https://api.smartrecruiters.com/v1/companies/{company}/postings
+    Examples: bosch, ikea, allianz.
+    """
+
+    source = "smartrecruiters"
+
+    def __init__(self, company_token: str):
+        self.company_token = company_token
+        self.source = f"smartrecruiters:{company_token}"
+        self._url = f"https://api.smartrecruiters.com/v1/companies/{company_token}/postings"
+
+    async def search(self, query: str, location: str | None = None, limit: int = 25) -> list[dict]:
+        import httpx
+
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as cx:
+                r = await cx.get(self._url, params={"limit": min(limit * 2, 100)})
+                r.raise_for_status()
+                payload = r.json()
+        except Exception as e:
+            logger.warning("smartrecruiters_fetch_failed", company=self.company_token, error=str(e))
+            return []
+
+        q = (query or "").lower()
+        out: list[dict] = []
+        for item in payload.get("content", []) or []:
+            title = item.get("name") or ""
+            haystack = title.lower()
+            if q and q not in haystack and not any(w in haystack for w in q.split() if len(w) > 2):
+                continue
+            location_obj = item.get("location") or {}
+            item_loc = ", ".join(filter(None, [location_obj.get("city"), location_obj.get("country")]))
+            if not _location_matches(item_loc, location):
+                continue
+            out.append(
+                {
+                    "external_id": f"smartrecruiters-{self.company_token}-{item.get('id')}",
+                    "title": title,
+                    "company": (item.get("company") or {}).get("name") or self.company_token.title(),
+                    "url": item.get("ref"),
+                    "location": item_loc or "Various",
+                    "description": "",
+                    "remote_type": "remote" if location_obj.get("remote") else None,
+                    "application_url": item.get("ref"),
+                }
+            )
+            if len(out) >= limit:
+                break
+        return out
+
+
+# ---------- JSearch (RapidAPI) — aggregates LinkedIn, Indeed, Glassdoor, ZipRecruiter ----------
+
+
+class JSearchScanner(SourceScanner):
+    """JSearch aggregator via RapidAPI.
+
+    https://rapidapi.com/letscrape-6bRBa3QguO5/api/jsearch
+    Requires RAPIDAPI_KEY. Free tier 200 req/month. Aggregates LinkedIn,
+    Indeed, Glassdoor, ZipRecruiter under one query.
+    """
+
+    source = "jsearch"
+    API = "https://jsearch.p.rapidapi.com/search"
+
+    def __init__(self, rapidapi_key: str):
+        self.rapidapi_key = rapidapi_key
+
+    async def search(self, query: str, location: str | None = None, limit: int = 25) -> list[dict]:
+        import httpx
+
+        q = query or "software engineer"
+        if location and location.lower() != "remote":
+            q = f"{q} in {location}"
+        try:
+            async with httpx.AsyncClient(timeout=15.0) as cx:
+                r = await cx.get(
+                    self.API,
+                    params={"query": q, "num_pages": "1"},
+                    headers={
+                        "x-rapidapi-key": self.rapidapi_key,
+                        "x-rapidapi-host": "jsearch.p.rapidapi.com",
+                    },
+                )
+                r.raise_for_status()
+                payload = r.json()
+        except Exception as e:
+            logger.warning("jsearch_fetch_failed", error=str(e))
+            return []
+
+        out: list[dict] = []
+        for item in payload.get("data", []) or []:
+            if not isinstance(item, dict):
+                continue
+            publisher = item.get("job_publisher") or "jsearch"
+            out.append(
+                {
+                    "external_id": f"jsearch-{item.get('job_id')}",
+                    "title": item.get("job_title"),
+                    "company": item.get("employer_name") or "Unknown",
+                    "url": item.get("job_apply_link") or item.get("job_google_link"),
+                    "location": ", ".join(
+                        filter(
+                            None,
+                            [item.get("job_city"), item.get("job_state"), item.get("job_country")],
+                        )
+                    )
+                    or "Various",
+                    "description": (item.get("job_description") or "")[:5000],
+                    "salary_min": item.get("job_min_salary"),
+                    "salary_max": item.get("job_max_salary"),
+                    "remote_type": "remote" if item.get("job_is_remote") else None,
+                    "job_type": item.get("job_employment_type"),
+                    "application_url": item.get("job_apply_link"),
+                    "via": publisher,  # which source jsearch pulled it from
+                }
+            )
+            if len(out) >= limit:
+                break
+        return out
+
+
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def _strip_html(s: str) -> str:
+    return _HTML_TAG_RE.sub(" ", s or "").strip()
+
+
+# ---------- Scanner builder ----------
+
+
+def _build_company_scanners(company_sources: Iterable[str] | None) -> list[SourceScanner]:
+    """Build per-company scanners from tokens like 'greenhouse:airbnb', 'lever:netflix'."""
+    out: list[SourceScanner] = []
+    for raw in company_sources or []:
+        if not raw or ":" not in raw:
+            continue
+        provider, token = raw.split(":", 1)
+        provider = provider.strip().lower()
+        token = token.strip()
+        if not token:
+            continue
+        if provider == "greenhouse":
+            out.append(GreenhouseScanner(token))
+        elif provider == "lever":
+            out.append(LeverScanner(token))
+        elif provider == "ashby":
+            out.append(AshbyScanner(token))
+        elif provider in ("smartrecruiters", "sr"):
+            out.append(SmartRecruitersScanner(token))
+        else:
+            logger.warning("unknown_company_source_provider", provider=provider, token=token)
+    return out
+
+
+def default_scanners(company_sources: Iterable[str] | None = None) -> list[SourceScanner]:
+    """Build the default scanner list, conditionally including API-key-gated sources."""
+    from src.config import get_settings
+
+    s = get_settings()
+    scanners: list[SourceScanner] = [
+        RemoteOKScanner(),
+        ArbeitnowScanner(),
+        RemotiveScanner(),
+    ]
+    if s.adzuna_app_id and s.adzuna_app_key:
+        scanners.append(AdzunaScanner(s.adzuna_app_id, s.adzuna_app_key))
+    if s.rapidapi_key:
+        scanners.append(JSearchScanner(s.rapidapi_key))
+    scanners.extend(_build_company_scanners(company_sources))
+    return scanners
+
+
 class JobCrawlerService:
     def __init__(self, db: AsyncSession, scanners: Iterable[SourceScanner] | None = None):
         self.db = db
-        self.scanners = list(scanners) if scanners is not None else [
-            RemoteOKScanner(),
-            ArbeitnowScanner(),
-            RemotiveScanner(),
-        ]
+        self.scanners = list(scanners) if scanners is not None else default_scanners()
         self.rate_limiter = RateLimiter()
 
     async def crawl_all(

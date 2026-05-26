@@ -246,6 +246,7 @@ class JobSearchCriteriaCreate(BaseModel):
 class CrawlRequest(BaseModel):
     queries: list[str] | None = None
     locations: list[str] | None = None
+    company_sources: list[str] | None = None  # e.g. ['greenhouse:airbnb', 'lever:netflix']
 
 
 class JobImportRequest(BaseModel):

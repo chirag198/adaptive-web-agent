@@ -61,6 +61,11 @@ class Settings(BaseSettings):
     sendgrid_from_email: str = ""
     sendgrid_from_name: str = "Adaptive Web Agent"
 
+    # External job APIs
+    adzuna_app_id: str = ""
+    adzuna_app_key: str = ""
+    rapidapi_key: str = ""  # for JSearch (LinkedIn/Indeed/Glassdoor aggregator)
+
     # Confidence thresholds
     autofill_confidence_threshold: int = 80
     verify_confidence_threshold: int = 50

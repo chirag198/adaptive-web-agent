@@ -67,7 +67,28 @@ async def crawl(
     )
     queries = payload.queries or (criteria.job_titles if criteria else ["Software Engineer"])
     locations = payload.locations or (criteria.locations if criteria else ["Remote"])
-    jobs, per_source = await JobCrawlerService(db).crawl_all(queries, locations)
+
+    # Pull company sources from request OR user's default profile.profile_data
+    company_sources = payload.company_sources
+    if company_sources is None:
+        from src.models import Profile
+
+        default_profile = await db.scalar(
+            select(Profile).where(
+                Profile.user_id == user.user_id,
+                Profile.is_default.is_(True),
+                Profile.deleted_at.is_(None),
+            )
+        )
+        if default_profile and default_profile.profile_data:
+            company_sources = default_profile.profile_data.get("company_sources") or []
+        else:
+            company_sources = []
+
+    from src.services.job_crawler import default_scanners
+
+    scanners = default_scanners(company_sources)
+    jobs, per_source = await JobCrawlerService(db, scanners=scanners).crawl_all(queries, locations)
     matches = await JobMatcherService(db).score_and_save(user.user_id)
     total_jobs = await db.scalar(select(func.count(Job.job_id)))
     return {
