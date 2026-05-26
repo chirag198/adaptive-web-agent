@@ -48,6 +48,64 @@ class SourceScanner:
         raise NotImplementedError
 
 
+class RemoteOKScanner(SourceScanner):
+    """Real scanner against https://remoteok.com/api (public JSON, no auth).
+
+    Filters client-side by a simple keyword check across position/description/tags.
+    """
+
+    source = "remoteok"
+    API = "https://remoteok.com/api"
+
+    async def search(self, query: str, location: str | None = None, limit: int = 25) -> list[dict]:
+        import httpx
+
+        try:
+            async with httpx.AsyncClient(timeout=10.0, headers={"User-Agent": "job-assistant/1.0"}) as cx:
+                r = await cx.get(self.API)
+                r.raise_for_status()
+                data = r.json()
+        except Exception as e:
+            logger.warning("remoteok_fetch_failed", error=str(e))
+            return []
+
+        # First element is metadata; skip dicts without 'id'/'position'
+        q = (query or "").lower()
+        out: list[dict] = []
+        for item in data:
+            if not isinstance(item, dict) or not item.get("position"):
+                continue
+            haystack = " ".join(
+                str(item.get(k, "")) for k in ("position", "description", "tags", "company")
+            ).lower()
+            if q and q not in haystack:
+                # also try splitting query into words and accept if any matches
+                if not any(w in haystack for w in q.split() if len(w) > 2):
+                    continue
+            salary_min = item.get("salary_min") or None
+            salary_max = item.get("salary_max") or None
+            tags = item.get("tags") or []
+            out.append(
+                {
+                    "external_id": f"remoteok-{item.get('id')}",
+                    "title": item.get("position"),
+                    "company": item.get("company") or "Unknown",
+                    "url": item.get("url") or item.get("apply_url") or f"https://remoteok.com/remote-jobs/{item.get('id')}",
+                    "location": item.get("location") or "Remote",
+                    "salary_min": int(salary_min) if salary_min else None,
+                    "salary_max": int(salary_max) if salary_max else None,
+                    "description": (item.get("description") or "")[:5000],
+                    "tech_stack": tags if isinstance(tags, list) else None,
+                    "easy_apply": False,
+                    "remote_type": "remote",
+                    "application_url": item.get("apply_url") or item.get("url"),
+                }
+            )
+            if len(out) >= limit:
+                break
+        return out
+
+
 class StubScanner(SourceScanner):
     """Deterministic offline scanner — useful for tests and dev without network."""
 
@@ -77,16 +135,17 @@ class JobCrawlerService:
     def __init__(self, db: AsyncSession, scanners: Iterable[SourceScanner] | None = None):
         self.db = db
         self.scanners = list(scanners) if scanners is not None else [
+            RemoteOKScanner(),
             StubScanner("linkedin"),
             StubScanner("indeed"),
-            StubScanner("glassdoor"),
         ]
         self.rate_limiter = RateLimiter()
 
     async def crawl_all(
         self, queries: list[str], locations: list[str] | None = None, per_query_limit: int = 25
-    ) -> list[Job]:
+    ) -> tuple[list[Job], dict[str, int]]:
         results: list[Job] = []
+        per_source: dict[str, int] = {s.source: 0 for s in self.scanners}
         for scanner in self.scanners:
             for query in queries:
                 for loc in locations or [None]:
@@ -100,9 +159,10 @@ class JobCrawlerService:
                         job = await self._upsert_job(scanner.source, item)
                         if job:
                             results.append(job)
+                            per_source[scanner.source] = per_source.get(scanner.source, 0) + 1
                             jobs_discovered_total.labels(source=scanner.source).inc()
         await self.db.flush()
-        return results
+        return results, per_source
 
     async def _upsert_job(self, source: str, data: dict) -> Job | None:
         fp = job_fingerprint(data["url"], data["title"], data["company"])

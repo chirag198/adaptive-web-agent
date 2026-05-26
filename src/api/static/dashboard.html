@@ -176,7 +176,7 @@
     </div>
     <div class="card" style="margin-top:16px;">
       <h2>Crawl configured sources</h2>
-      <p class="stat-sub" style="margin-top:0">Runs LinkedIn / Indeed / HackerNews / RemoteOK against your saved criteria.</p>
+      <p class="stat-sub" style="margin-top:0">Runs RemoteOK (real API) and demo scanners against your saved criteria. Real applying works best via the Import-by-URL form above \u2014 paste any job posting and click \u201cImport + apply\u201d.</p>
       <div class="row"><button id="btnCrawl2">Crawl jobs now</button></div>
       <div id="crawlOut2" class="stat-sub" style="margin-top:10px;"></div>
     </div>
@@ -338,20 +338,35 @@ document.getElementById("btnSaveCriteria").onclick = async () => {
   } catch(e){ toast(e.message, true); }
 };
 
-document.getElementById("btnCrawl").onclick = doCrawl;
+document.getElementById("btnCrawl").onclick = () => doCrawl();
 async function doCrawl(targetEl) {
   const btn = document.getElementById("btnCrawl");
   const btn2 = document.getElementById("btnCrawl2");
   btn.disabled = true; if (btn2) btn2.disabled = true;
-  crawlOut.textContent = "Crawling sources\u2026";
-  if (targetEl) targetEl.textContent = "Crawling sources\u2026";
-  try {
-    const r = await api("/job-search/crawl", { method:"POST", body: JSON.stringify({}) });
-    const msg = `Discovered ${r.jobs_discovered} jobs \u00b7 matched ${r.jobs_matched}`;
+  const t0 = performance.now();
+  const tick = setInterval(() => {
+    const s = ((performance.now() - t0)/1000).toFixed(0);
+    const msg = `Crawling sources\u2026 (${s}s) \u2014 hitting RemoteOK + scoring matches`;
     crawlOut.textContent = msg;
     if (targetEl) targetEl.textContent = msg;
+  }, 250);
+  try {
+    const r = await api("/job-search/crawl", { method:"POST", body: JSON.stringify({}) });
+    clearInterval(tick);
+    const bd = r.per_source ? Object.entries(r.per_source).map(([k,v])=>`${k}:${v}`).join(" \u00b7 ") : "";
+    const total = r.jobs_total_in_db != null ? ` \u00b7 ${r.jobs_total_in_db} total in DB` : "";
+    const headline = r.jobs_discovered > 0
+      ? `\u2705 Found ${r.jobs_discovered} new jobs (${bd}) \u00b7 ${r.jobs_matched} matches re-scored${total}`
+      : `\u2139\ufe0f No new jobs this run (${bd || "all sources returned duplicates"}) \u00b7 ${r.jobs_matched} matches re-scored${total}`;
+    crawlOut.textContent = headline;
+    if (targetEl) targetEl.textContent = headline;
     refreshAll();
-  } catch(e){ toast(e.message, true); crawlOut.textContent = ""; }
+  } catch(e){
+    clearInterval(tick);
+    toast(e.message, true);
+    crawlOut.textContent = "";
+    if (targetEl) targetEl.textContent = "";
+  }
   btn.disabled = false; if (btn2) btn2.disabled = false;
 }
 document.getElementById("btnCrawl2").onclick = () => doCrawl(document.getElementById("crawlOut2"));

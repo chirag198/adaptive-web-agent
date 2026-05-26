@@ -46,7 +46,7 @@ async def _crawl_jobs_for_user(user_id: str) -> dict:
         if not criteria:
             return {"user_id": user_id, "jobs_discovered": 0, "jobs_matched": 0}
         crawler = JobCrawlerService(db)
-        jobs = await crawler.crawl_all(criteria.job_titles, criteria.locations)
+        jobs, _per_source = await crawler.crawl_all(criteria.job_titles, criteria.locations)
         matcher = JobMatcherService(db)
         matches = await matcher.score_and_save(criteria.user_id)
         criteria.last_run_at = datetime.now(UTC)

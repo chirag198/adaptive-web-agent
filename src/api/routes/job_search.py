@@ -6,7 +6,7 @@ import uuid
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.api.dependencies import get_current_user, get_db
@@ -66,11 +66,14 @@ async def crawl(
     )
     queries = payload.queries or (criteria.job_titles if criteria else ["Software Engineer"])
     locations = payload.locations or (criteria.locations if criteria else ["Remote"])
-    jobs = await JobCrawlerService(db).crawl_all(queries, locations)
+    jobs, per_source = await JobCrawlerService(db).crawl_all(queries, locations)
     matches = await JobMatcherService(db).score_and_save(user.user_id)
+    total_jobs = await db.scalar(select(func.count(Job.job_id)))
     return {
         "jobs_discovered": len(jobs),
         "jobs_matched": len(matches),
+        "per_source": per_source,
+        "jobs_total_in_db": int(total_jobs or 0),
     }
 
 
