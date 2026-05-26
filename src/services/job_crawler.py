@@ -106,6 +106,164 @@ class RemoteOKScanner(SourceScanner):
         return out
 
 
+def _location_matches(item_loc: str, wanted: str | None) -> bool:
+    """Country/keyword fuzzy match for free-text location strings."""
+    if not wanted:
+        return True
+    w = wanted.lower().strip()
+    if not w or w == "remote":
+        return True
+    il = (item_loc or "").lower()
+    # country aliases
+    aliases = {
+        "germany": ["germany", "deutschland", "de ", " de,", "berlin", "munich", "münchen", "hamburg", "frankfurt", "köln", "cologne"],
+        "netherlands": ["netherlands", "holland", "amsterdam", "rotterdam", "the hague", "utrecht", "eindhoven", "nl "],
+        "poland": ["poland", "polska", "warsaw", "warszawa", "kraków", "krakow", "wrocław", "gdańsk", "gdansk"],
+        "dubai": ["dubai", "uae", "united arab emirates", "abu dhabi"],
+        "uk": ["united kingdom", "uk", "england", "london", "manchester"],
+        "usa": ["united states", "usa", "us ", " us,", "new york", "san francisco", "remote us"],
+    }
+    for key, keywords in aliases.items():
+        if w == key or w in key or key in w:
+            return any(k in il for k in keywords)
+    return w in il
+
+
+class ArbeitnowScanner(SourceScanner):
+    """Real scanner for Arbeitnow (https://arbeitnow.com/api/job-board-api).
+
+    EU-focused — strong coverage in Germany, Netherlands, Poland.
+    Public JSON, no auth, ~100 jobs per page.
+    """
+
+    source = "arbeitnow"
+    API = "https://www.arbeitnow.com/api/job-board-api"
+
+    async def search(self, query: str, location: str | None = None, limit: int = 25) -> list[dict]:
+        import httpx
+
+        try:
+            async with httpx.AsyncClient(timeout=10.0, headers={"User-Agent": "job-assistant/1.0"}) as cx:
+                r = await cx.get(self.API)
+                r.raise_for_status()
+                payload = r.json()
+        except Exception as e:
+            logger.warning("arbeitnow_fetch_failed", error=str(e))
+            return []
+
+        items = payload.get("data") if isinstance(payload, dict) else payload
+        if not isinstance(items, list):
+            return []
+
+        q = (query or "").lower()
+        out: list[dict] = []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            title = item.get("title") or ""
+            description = item.get("description") or ""
+            tags = item.get("tags") or []
+            haystack = " ".join([title, description, " ".join(tags), item.get("company_name") or ""]).lower()
+            if q and q not in haystack and not any(w in haystack for w in q.split() if len(w) > 2):
+                continue
+            item_loc = item.get("location") or ""
+            if not _location_matches(item_loc, location):
+                continue
+            out.append(
+                {
+                    "external_id": f"arbeitnow-{item.get('slug') or item.get('url')}",
+                    "title": title,
+                    "company": item.get("company_name") or "Unknown",
+                    "url": item.get("url"),
+                    "location": item_loc or location or "EU",
+                    "description": description[:5000],
+                    "tech_stack": tags if isinstance(tags, list) else None,
+                    "remote_type": "remote" if item.get("remote") else None,
+                    "job_type": (item.get("job_types") or [None])[0] if item.get("job_types") else None,
+                    "application_url": item.get("url"),
+                }
+            )
+            if len(out) >= limit:
+                break
+        return out
+
+
+class RemotiveScanner(SourceScanner):
+    """Real scanner for Remotive (https://remotive.com/api/remote-jobs).
+
+    Worldwide remote jobs; supports ?search=<query> server-side.
+    """
+
+    source = "remotive"
+    API = "https://remotive.com/api/remote-jobs"
+
+    async def search(self, query: str, location: str | None = None, limit: int = 25) -> list[dict]:
+        import httpx
+
+        params: dict[str, str] = {"limit": str(min(limit * 2, 50))}
+        if query:
+            params["search"] = query
+        try:
+            async with httpx.AsyncClient(timeout=10.0, headers={"User-Agent": "job-assistant/1.0"}) as cx:
+                r = await cx.get(self.API, params=params)
+                r.raise_for_status()
+                payload = r.json()
+        except Exception as e:
+            logger.warning("remotive_fetch_failed", error=str(e))
+            return []
+
+        items = payload.get("jobs") if isinstance(payload, dict) else []
+        if not isinstance(items, list):
+            return []
+
+        out: list[dict] = []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            item_loc = item.get("candidate_required_location") or "Worldwide"
+            if location and location.lower() not in ("remote", "worldwide", ""):
+                # Remotive jobs are remote, but some specify regions; allow if any wanted-region or "Worldwide"
+                if "worldwide" not in item_loc.lower() and not _location_matches(item_loc, location):
+                    continue
+            tags = item.get("tags") or []
+            sal = item.get("salary") or ""
+            out.append(
+                {
+                    "external_id": f"remotive-{item.get('id')}",
+                    "title": item.get("title"),
+                    "company": item.get("company_name") or "Unknown",
+                    "url": item.get("url"),
+                    "location": item_loc,
+                    "description": (item.get("description") or "")[:5000],
+                    "tech_stack": tags if isinstance(tags, list) else None,
+                    "remote_type": "remote",
+                    "job_type": item.get("job_type"),
+                    "salary_min": _parse_salary_min(sal),
+                    "salary_max": _parse_salary_max(sal),
+                    "application_url": item.get("url"),
+                }
+            )
+            if len(out) >= limit:
+                break
+        return out
+
+
+def _parse_salary_min(s: str) -> int | None:
+    nums = re.findall(r"(\d{2,3}[,.]?\d{3}|\d{2,3}k)", (s or "").lower())
+    if not nums:
+        return None
+    n = nums[0].replace(",", "").replace(".", "")
+    return int(n[:-1]) * 1000 if n.endswith("k") else int(n)
+
+
+def _parse_salary_max(s: str) -> int | None:
+    nums = re.findall(r"(\d{2,3}[,.]?\d{3}|\d{2,3}k)", (s or "").lower())
+    if len(nums) < 2:
+        return None
+    n = nums[1].replace(",", "").replace(".", "")
+    return int(n[:-1]) * 1000 if n.endswith("k") else int(n)
+
+
 class StubScanner(SourceScanner):
     """Deterministic offline scanner — useful for tests and dev without network."""
 
@@ -136,8 +294,8 @@ class JobCrawlerService:
         self.db = db
         self.scanners = list(scanners) if scanners is not None else [
             RemoteOKScanner(),
-            StubScanner("linkedin"),
-            StubScanner("indeed"),
+            ArbeitnowScanner(),
+            RemotiveScanner(),
         ]
         self.rate_limiter = RateLimiter()
 

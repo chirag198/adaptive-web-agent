@@ -55,10 +55,11 @@ async def set_criteria(
 
 @router.post("/crawl")
 async def crawl(
-    payload: CrawlRequest,
+    payload: CrawlRequest | None = None,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    payload = payload or CrawlRequest()
     criteria = await db.scalar(
         select(JobSearchCriteria).where(
             JobSearchCriteria.user_id == user.user_id, JobSearchCriteria.is_active.is_(True)

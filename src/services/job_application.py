@@ -65,6 +65,9 @@ class JobApplicationService:
         if not profile:
             raise NotFoundError("No applicable profile found")
 
+        resume_path = (profile.profile_data or {}).get("resume_path") if profile.profile_data else None
+        resume_filename = (profile.profile_data or {}).get("resume_filename") if profile.profile_data else None
+
         # Pretend-fill the application form. Real implementation would launch the
         # OrchestrationService here. For preview_mode we short-circuit.
         method = "easy_apply" if job.easy_apply else "form"
@@ -72,6 +75,8 @@ class JobApplicationService:
             return {
                 "preview": True,
                 "would_apply_via": method,
+                "resume_attached": bool(resume_path),
+                "resume_filename": resume_filename,
                 "job": {"job_id": str(job_id), "title": job.title, "company": job.company},
             }
 
@@ -82,6 +87,7 @@ class JobApplicationService:
             application_method=method,
             status="applied",
             automated=True,
+            resume_url=resume_path,
         )
         self.db.add(app)
         await self.db.flush()

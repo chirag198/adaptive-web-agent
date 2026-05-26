@@ -1,17 +1,31 @@
 """Profiles router."""
 from __future__ import annotations
 
+import os
 import uuid
+from pathlib import Path
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi.responses import FileResponse
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.api.dependencies import get_current_user, get_db
 from src.api.schemas import ProfileCreate, ProfileOut, ProfileUpdate
-from src.models import User
+from src.models import Profile, User
 from src.services.profile import ProfileService
 
 router = APIRouter(prefix="/profiles", tags=["profiles"])
+
+_RESUME_DIR = Path(os.getenv("RESUME_STORAGE_DIR", "./storage/resumes"))
+_RESUME_DIR.mkdir(parents=True, exist_ok=True)
+_ALLOWED_RESUME_TYPES = {
+    "application/pdf": ".pdf",
+    "application/msword": ".doc",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+    "text/plain": ".txt",
+}
+_MAX_RESUME_BYTES = 10 * 1024 * 1024  # 10 MB
 
 
 @router.post("", response_model=ProfileOut, status_code=201)
@@ -59,3 +73,143 @@ async def delete(
     db: AsyncSession = Depends(get_db),
 ):
     await ProfileService(db).soft_delete(profile_id, user.user_id)
+
+
+# ---------- Resume management (on default profile) ----------
+
+
+async def _get_default_profile(db: AsyncSession, user_id: uuid.UUID) -> Profile:
+    profile = await db.scalar(
+        select(Profile).where(
+            Profile.user_id == user_id,
+            Profile.is_default.is_(True),
+            Profile.deleted_at.is_(None),
+        )
+    )
+    if not profile:
+        # Fallback to most recent
+        profile = await db.scalar(
+            select(Profile)
+            .where(Profile.user_id == user_id, Profile.deleted_at.is_(None))
+            .order_by(Profile.created_at.desc())
+            .limit(1)
+        )
+    if not profile:
+        raise HTTPException(404, "No profile found. Create a profile first.")
+    return profile
+
+
+@router.get("/me/resume")
+async def get_resume_meta(
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    profile = await _get_default_profile(db, user.user_id)
+    data = profile.profile_data or {}
+    if not data.get("resume_path"):
+        return {"has_resume": False}
+    return {
+        "has_resume": True,
+        "filename": data.get("resume_filename"),
+        "content_type": data.get("resume_content_type"),
+        "uploaded_at": data.get("resume_uploaded_at"),
+        "size_bytes": data.get("resume_size_bytes"),
+    }
+
+
+@router.get("/me/resume/download")
+async def download_resume(
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    profile = await _get_default_profile(db, user.user_id)
+    data = profile.profile_data or {}
+    path = data.get("resume_path")
+    if not path or not Path(path).exists():
+        raise HTTPException(404, "No resume uploaded")
+    return FileResponse(
+        path,
+        media_type=data.get("resume_content_type") or "application/octet-stream",
+        filename=data.get("resume_filename") or "resume",
+    )
+
+
+@router.post("/me/resume")
+async def upload_resume(
+    file: UploadFile = File(...),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    if file.content_type not in _ALLOWED_RESUME_TYPES:
+        raise HTTPException(
+            415,
+            f"Unsupported file type {file.content_type}. Allowed: PDF, DOC, DOCX, TXT.",
+        )
+    contents = await file.read()
+    if len(contents) > _MAX_RESUME_BYTES:
+        raise HTTPException(413, "Resume exceeds 10 MB limit")
+    if not contents:
+        raise HTTPException(400, "Empty file")
+
+    profile = await _get_default_profile(db, user.user_id)
+    ext = _ALLOWED_RESUME_TYPES[file.content_type]
+    user_dir = _RESUME_DIR / str(user.user_id)
+    user_dir.mkdir(parents=True, exist_ok=True)
+    dest = user_dir / f"resume{ext}"
+    # Remove any prior variants with different extensions
+    for prior in user_dir.glob("resume.*"):
+        if prior != dest:
+            try:
+                prior.unlink()
+            except OSError:
+                pass
+    dest.write_bytes(contents)
+
+    from datetime import UTC, datetime
+
+    data = dict(profile.profile_data or {})
+    data.update(
+        {
+            "resume_path": str(dest),
+            "resume_filename": file.filename or f"resume{ext}",
+            "resume_content_type": file.content_type,
+            "resume_uploaded_at": datetime.now(UTC).isoformat(),
+            "resume_size_bytes": len(contents),
+        }
+    )
+    profile.profile_data = data
+    # SQLAlchemy needs explicit notification for JSONB mutation
+    from sqlalchemy.orm.attributes import flag_modified
+
+    flag_modified(profile, "profile_data")
+    await db.flush()
+
+    return {
+        "has_resume": True,
+        "filename": data["resume_filename"],
+        "content_type": data["resume_content_type"],
+        "uploaded_at": data["resume_uploaded_at"],
+        "size_bytes": data["resume_size_bytes"],
+    }
+
+
+@router.delete("/me/resume", status_code=204)
+async def delete_resume(
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    profile = await _get_default_profile(db, user.user_id)
+    data = dict(profile.profile_data or {})
+    path = data.get("resume_path")
+    if path:
+        try:
+            Path(path).unlink(missing_ok=True)
+        except OSError:
+            pass
+    for key in ("resume_path", "resume_filename", "resume_content_type", "resume_uploaded_at", "resume_size_bytes"):
+        data.pop(key, None)
+    profile.profile_data = data
+    from sqlalchemy.orm.attributes import flag_modified
+
+    flag_modified(profile, "profile_data")
+    await db.flush()

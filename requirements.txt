@@ -38,7 +38,7 @@ python-dotenv==1.0.0
 pyjwt==2.8.0
 passlib[bcrypt]==1.7.4
 bcrypt==4.0.1
-python-multipart==0.0.6
+python-multipart==0.0.29
 httpx==0.25.2
 beautifulsoup4==4.12.2
 lxml==4.9.3
