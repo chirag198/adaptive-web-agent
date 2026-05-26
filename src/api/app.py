@@ -3,9 +3,11 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 
+from pathlib import Path
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import FileResponse, PlainTextResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
 from src.api.middleware import RequestContextMiddleware, register_error_handlers
@@ -76,6 +78,12 @@ def create_app() -> FastAPI:
     @app.get("/metrics")
     async def metrics():
         return PlainTextResponse(generate_latest(registry).decode(), media_type=CONTENT_TYPE_LATEST)
+
+    dashboard_path = Path(__file__).parent / "static" / "dashboard.html"
+
+    @app.get("/", include_in_schema=False)
+    async def dashboard():
+        return FileResponse(dashboard_path)
 
     return app
 
