@@ -44,9 +44,26 @@
   .toast { position:fixed; bottom:24px; right:24px; background:var(--panel); padding:12px 16px; border-radius:8px; border:1px solid var(--accent); }
   .toast.err { border-color:var(--bad); }
   .empty { color:var(--muted); font-size:13px; padding:16px 4px; }
-  nav.tabs { display:flex; gap:4px; margin-bottom:16px; }
+  nav.tabs { display:flex; gap:4px; margin-bottom:16px; flex-wrap:wrap; }
   nav.tabs button { background:transparent; color:var(--muted); border:1px solid #222a4d; padding:8px 14px; }
   nav.tabs button.active { color:var(--accent); border-color:var(--accent); }
+  .kanban { display:grid; grid-template-columns: repeat(6, minmax(0,1fr)); gap:10px; }
+  .kcol { background:#0e1530; border:1px solid #222a4d; border-radius:10px; padding:8px; min-height:240px; display:flex; flex-direction:column; gap:8px; }
+  .kcol.drag-over { border-color:var(--accent); background:#0e1d36; }
+  .kcol h3 { margin:0; font-size:11px; text-transform:uppercase; letter-spacing:1px; color:var(--muted); display:flex; justify-content:space-between; padding:4px 6px; }
+  .kcol h3 span { color:var(--text); }
+  .kcard { background:var(--panel); border:1px solid #222a4d; border-radius:8px; padding:10px; cursor:grab; font-size:12px; }
+  .kcard:active { cursor:grabbing; }
+  .kcard .title { font-weight:600; font-size:13px; margin-bottom:2px; }
+  .kcard .meta { color:var(--muted); font-size:11px; }
+  .kcard.dragging { opacity:.5; }
+  .live-dot { display:inline-block; width:8px; height:8px; border-radius:50%; background:var(--muted); margin-right:6px; vertical-align:middle; }
+  .live-dot.on { background:var(--ok); box-shadow:0 0 8px var(--ok); }
+  .activity-feed { max-height:180px; overflow:auto; font-size:12px; }
+  .activity-feed div { padding:4px 0; border-bottom:1px solid #222a4d; color:var(--muted); }
+  .activity-feed div strong { color:var(--text); }
+  .chart { width:100%; height:80px; }
+  @media (max-width: 900px) { .kanban { grid-template-columns: 1fr 1fr; } }
 </style>
 </head>
 <body>
@@ -73,8 +90,9 @@
   <nav class="tabs">
     <button data-tab="overview" class="active">Overview</button>
     <button data-tab="criteria">Search Criteria</button>
+    <button data-tab="discover">Import / Discover</button>
     <button data-tab="matches">Matches</button>
-    <button data-tab="apps">Applications</button>
+    <button data-tab="pipeline">Pipeline</button>
   </nav>
 
   <section data-panel="overview">
@@ -94,10 +112,15 @@
         <div id="crawlOut" class="stat-sub" style="margin-top:10px;"></div>
       </div>
       <div class="card">
-        <h2>Autonomy</h2>
+        <h2>Autonomy <span id="liveDot" class="live-dot" title="WebSocket"></span></h2>
         <div class="stat" id="sAuto">—</div>
         <div class="stat-sub">tokens saved: <span id="sTokens">—</span></div>
+        <svg id="chartAuto" class="chart" viewBox="0 0 300 80" preserveAspectRatio="none"></svg>
       </div>
+    </div>
+    <div class="card" style="margin-top:16px;">
+      <h2>Live activity</h2>
+      <div id="activity" class="activity-feed"><div class="empty">Listening for events…</div></div>
     </div>
   </section>
 
@@ -124,6 +147,41 @@
     </div>
   </section>
 
+  <section data-panel="discover" class="hidden">
+    <div class="card">
+      <h2>Import a job by URL</h2>
+      <p class="stat-sub" style="margin-top:0">Paste any job posting URL. We'll auto-scrape title/company/description from the page's metadata; anything you fill in below overrides the scrape.</p>
+      <label>Job URL *</label><input id="iUrl" type="url" placeholder="https://..." />
+      <div class="grid grid-3" style="margin-top:8px;">
+        <div><label>Title</label><input id="iTitle" /></div>
+        <div><label>Company</label><input id="iCompany" /></div>
+        <div><label>Location</label><input id="iLocation" /></div>
+      </div>
+      <label>Description</label><textarea id="iDesc" rows="4"></textarea>
+      <div class="grid grid-3" style="margin-top:8px;">
+        <div><label>Salary min ($)</label><input id="iSalMin" type="number" /></div>
+        <div><label>Salary max ($)</label><input id="iSalMax" type="number" /></div>
+        <div><label>Remote type</label><select id="iRemote"><option value="">—</option><option>remote</option><option>hybrid</option><option>onsite</option></select></div>
+      </div>
+      <label>Tech stack (comma-separated)</label><input id="iStack" placeholder="Python, FastAPI, AWS" />
+      <div class="row" style="margin-top:8px;">
+        <label style="margin:0;"><input type="checkbox" id="iEasy" style="width:auto;margin-right:6px;" />Easy apply</label>
+        <label style="margin:0;"><input type="checkbox" id="iScrape" checked style="width:auto;margin-right:6px;" />Auto-scrape metadata</label>
+      </div>
+      <div class="row" style="margin-top:14px;">
+        <button id="btnImport">Import & score</button>
+        <button id="btnImportApply" class="secondary">Import + apply immediately</button>
+      </div>
+      <div id="importOut" class="stat-sub" style="margin-top:10px;"></div>
+    </div>
+    <div class="card" style="margin-top:16px;">
+      <h2>Crawl configured sources</h2>
+      <p class="stat-sub" style="margin-top:0">Runs LinkedIn / Indeed / HackerNews / RemoteOK against your saved criteria.</p>
+      <div class="row"><button id="btnCrawl2">Crawl jobs now</button></div>
+      <div id="crawlOut2" class="stat-sub" style="margin-top:10px;"></div>
+    </div>
+  </section>
+
   <section data-panel="matches" class="hidden">
     <div class="card">
       <div class="row" style="justify-content:space-between;">
@@ -141,16 +199,13 @@
     </div>
   </section>
 
-  <section data-panel="apps" class="hidden">
+  <section data-panel="pipeline" class="hidden">
     <div class="card">
       <div class="row" style="justify-content:space-between;">
-        <h2 style="margin:0;">Applications</h2>
-        <button id="btnLoadApps" class="secondary">Reload</button>
+        <h2 style="margin:0;">Application pipeline</h2>
+        <div class="row"><span class="stat-sub">Drag cards between columns to update status.</span><button id="btnLoadApps" class="secondary">Reload</button></div>
       </div>
-      <table style="margin-top:12px;">
-        <thead><tr><th>Status</th><th>Method</th><th>Outreach</th><th>Follow-ups</th><th>Applied at</th></tr></thead>
-        <tbody id="appsBody"><tr><td colspan="5" class="empty">No applications yet.</td></tr></tbody>
-      </table>
+      <div id="kanban" class="kanban" style="margin-top:12px;"></div>
     </div>
   </section>
 </main>
@@ -211,8 +266,7 @@ function enterApp() {
   document.getElementById("userBadge").style.cursor = "pointer";
   document.getElementById("userBadge").onclick = () => { localStorage.clear(); location.reload(); };
   show("app");
-  refreshAll();
-}
+  refreshAll();  connectWs();}
 
 document.querySelectorAll("nav.tabs button").forEach(b => {
   b.onclick = () => {
@@ -221,7 +275,7 @@ document.querySelectorAll("nav.tabs button").forEach(b => {
     document.querySelectorAll("section[data-panel]").forEach(s => s.classList.add("hidden"));
     document.querySelector(`section[data-panel="${b.dataset.tab}"]`).classList.remove("hidden");
     if (b.dataset.tab === "matches") loadMatches();
-    if (b.dataset.tab === "apps") loadApps();
+    if (b.dataset.tab === "pipeline") loadApps();
   };
 });
 
@@ -268,16 +322,57 @@ document.getElementById("btnSaveCriteria").onclick = async () => {
   } catch(e){ toast(e.message, true); }
 };
 
-document.getElementById("btnCrawl").onclick = async () => {
+document.getElementById("btnCrawl").onclick = doCrawl;
+async function doCrawl(targetEl) {
   const btn = document.getElementById("btnCrawl");
-  btn.disabled = true; crawlOut.textContent = "Crawling sources…";
+  const btn2 = document.getElementById("btnCrawl2");
+  btn.disabled = true; if (btn2) btn2.disabled = true;
+  crawlOut.textContent = "Crawling sources\u2026";
+  if (targetEl) targetEl.textContent = "Crawling sources\u2026";
   try {
     const r = await api("/job-search/crawl", { method:"POST", body: JSON.stringify({}) });
-    crawlOut.textContent = `Discovered ${r.jobs_discovered} jobs · matched ${r.jobs_matched}`;
+    const msg = `Discovered ${r.jobs_discovered} jobs \u00b7 matched ${r.jobs_matched}`;
+    crawlOut.textContent = msg;
+    if (targetEl) targetEl.textContent = msg;
     refreshAll();
   } catch(e){ toast(e.message, true); crawlOut.textContent = ""; }
-  btn.disabled = false;
-};
+  btn.disabled = false; if (btn2) btn2.disabled = false;
+}
+document.getElementById("btnCrawl2").onclick = () => doCrawl(document.getElementById("crawlOut2"));
+
+// ---- Import by URL ----
+function importPayload() {
+  return {
+    url: iUrl.value.trim(),
+    title: iTitle.value.trim() || null,
+    company: iCompany.value.trim() || null,
+    location: iLocation.value.trim() || null,
+    description: iDesc.value.trim() || null,
+    salary_min: parseInt(iSalMin.value) || null,
+    salary_max: parseInt(iSalMax.value) || null,
+    remote_type: iRemote.value || null,
+    tech_stack: iStack.value.split(",").map(s=>s.trim()).filter(Boolean),
+    easy_apply: iEasy.checked,
+    auto_scrape: iScrape.checked,
+  };
+}
+async function doImport(thenApply) {
+  const body = importPayload();
+  if (!body.url) { toast("URL is required", true); return; }
+  importOut.textContent = "Importing\u2026";
+  try {
+    const job = await api("/job-search/jobs/import", { method:"POST", body: JSON.stringify(body) });
+    let msg = `Imported \u201c${job.title || "job"}\u201d \u00b7 ${job.company || "unknown company"}`;
+    if (thenApply) {
+      const r = await api("/job-search/applications", { method:"POST", body: JSON.stringify({ job_id: job.job_id }) });
+      msg += ` \u00b7 applied (${r.status})`;
+    }
+    importOut.textContent = msg;
+    refreshAll();
+  } catch(e){ toast(e.message, true); importOut.textContent = ""; }
+}
+document.getElementById("btnImport").onclick = () => doImport(false);
+document.getElementById("btnImportApply").onclick = () => doImport(true);
 
 async function loadMatches() {
   try {
@@ -314,18 +409,120 @@ window.applyJob = async (jobId, btn) => {
 
 async function loadApps() {
   try {
-    const apps = await api("/job-search/applications");
-    if (!apps.length) { appsBody.innerHTML = `<tr><td colspan="5" class="empty">No applications yet.</td></tr>`; return; }
-    appsBody.innerHTML = apps.map(a => `<tr>
-      <td>${pill(a.status)}</td>
-      <td>${a.application_method}</td>
-      <td>${a.outreach_email_sent?"yes":"no"}</td>
-      <td>${a.follow_up_count}</td>
-      <td>${new Date(a.applied_at).toLocaleString()}</td>
-    </tr>`).join("");
+    const [apps, jobs] = await Promise.all([
+      api("/job-search/applications"),
+      api("/job-search/jobs?limit=500"),
+    ]);
+    window._allApps = apps;
+    window._jobMap = Object.fromEntries(jobs.map(j => [j.job_id, j]));
+    renderKanban();
   } catch(e){ toast(e.message, true); }
 }
+
+const KANBAN_COLS = ["applied", "screening", "interview", "offer", "accepted", "rejected"];
+const KANBAN_LABELS = { applied:"Applied", screening:"Screening", interview:"Interview", offer:"Offer", accepted:"Accepted", rejected:"Rejected" };
+
+function renderKanban() {
+  const apps = window._allApps || [];
+  const jobMap = window._jobMap || {};
+  const board = document.getElementById("kanban");
+  if (!board) return;
+  const byCol = Object.fromEntries(KANBAN_COLS.map(c => [c, []]));
+  apps.forEach(a => { const c = (a.status||"applied").toLowerCase(); if (byCol[c]) byCol[c].push(a); else byCol.applied.push(a); });
+  board.innerHTML = KANBAN_COLS.map(c => `
+    <div class="kcol" data-status="${c}">
+      <h3>${KANBAN_LABELS[c]} <span>${byCol[c].length}</span></h3>
+      ${byCol[c].map(a => {
+        const j = jobMap[a.job_id] || {};
+        const date = a.applied_at ? new Date(a.applied_at).toLocaleDateString() : "";
+        return `<div class="kcard" draggable="true" data-id="${a.application_id}">
+          <div class="title">${j.title || "(unknown job)"}</div>
+          <div class="meta">${j.company || ""}${j.location ? " \u00b7 " + j.location : ""}</div>
+          <div class="meta">${date}${a.outreach_email_sent ? " \u00b7 outreach sent" : ""}${a.follow_up_count ? " \u00b7 " + a.follow_up_count + " follow-ups" : ""}</div>
+        </div>`;
+      }).join("") || `<div class="empty" style="padding:8px;">\u2014</div>`}
+    </div>`).join("");
+  wireDnd();
+}
+
+function wireDnd() {
+  let dragId = null;
+  document.querySelectorAll(".kcard").forEach(card => {
+    card.addEventListener("dragstart", e => {
+      dragId = card.dataset.id;
+      card.classList.add("dragging");
+      e.dataTransfer.effectAllowed = "move";
+      e.dataTransfer.setData("text/plain", dragId);
+    });
+    card.addEventListener("dragend", () => card.classList.remove("dragging"));
+  });
+  document.querySelectorAll(".kcol").forEach(col => {
+    col.addEventListener("dragover", e => { e.preventDefault(); col.classList.add("drag-over"); });
+    col.addEventListener("dragleave", () => col.classList.remove("drag-over"));
+    col.addEventListener("drop", async e => {
+      e.preventDefault(); col.classList.remove("drag-over");
+      const id = e.dataTransfer.getData("text/plain") || dragId;
+      const status = col.dataset.status;
+      if (!id || !status) return;
+      const app = (window._allApps||[]).find(a => a.application_id === id);
+      if (!app || app.status === status) return;
+      const prev = app.status; app.status = status; renderKanban();
+      try {
+        await api(`/job-search/applications/${id}/status`, { method:"PATCH", body: JSON.stringify({ status }) });
+        toast(`Moved to ${KANBAN_LABELS[status]}`);
+      } catch(err) {
+        app.status = prev; renderKanban();
+        toast(err.message, true);
+      }
+    });
+  });
+}
 document.getElementById("btnLoadApps").onclick = loadApps;
+
+// ---- Mini autonomy chart ----
+function renderAutoChart(trend) {
+  const svg = document.getElementById("chartAuto");
+  if (!svg) return;
+  const points = (trend && trend.daily) || [];
+  if (!points.length) { svg.innerHTML = `<text x="8" y="40" fill="#8892b0" font-size="10">no data yet</text>`; return; }
+  const W = 300, H = 80, pad = 4;
+  const ys = points.map(p => (p.autonomy_rate || 0) * 100);
+  const max = Math.max(100, ...ys), min = 0;
+  const dx = (W - pad*2) / Math.max(1, points.length - 1);
+  const coords = ys.map((y, i) => [pad + i*dx, H - pad - ((y - min) / (max - min)) * (H - pad*2)]);
+  const path = coords.map((c,i) => `${i?"L":"M"}${c[0].toFixed(1)},${c[1].toFixed(1)}`).join(" ");
+  const area = path + ` L${coords[coords.length-1][0].toFixed(1)},${H-pad} L${coords[0][0].toFixed(1)},${H-pad} Z`;
+  svg.innerHTML = `
+    <path d="${area}" fill="#5cf0d233" />
+    <path d="${path}" fill="none" stroke="#5cf0d2" stroke-width="2" />
+    <line x1="0" y1="${H-pad-((80-min)/(max-min))*(H-pad*2)}" x2="${W}" y2="${H-pad-((80-min)/(max-min))*(H-pad*2)}" stroke="#7c5cff66" stroke-dasharray="3,3" />`;
+}
+
+// ---- WebSocket live feed ----
+let ws = null;
+function connectWs() {
+  if (!me || !token) return;
+  try {
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    ws = new WebSocket(`${proto}//${location.host}/ws/sessions/${me.user_id}?token=${encodeURIComponent(token)}`);
+    ws.onopen = () => { document.getElementById("liveDot").classList.add("on"); pushActivity("connected", "websocket"); };
+    ws.onclose = () => { document.getElementById("liveDot").classList.remove("on"); setTimeout(connectWs, 3000); };
+    ws.onerror = () => {};
+    ws.onmessage = ev => {
+      let m; try { m = JSON.parse(ev.data); } catch { return; }
+      pushActivity(m.type || "event", JSON.stringify(m.payload || m).slice(0, 120));
+      if ((m.type||"").startsWith("application.") || (m.type||"").startsWith("match.") || (m.type||"").startsWith("crawl.")) refreshAll();
+    };
+  } catch {}
+}
+function pushActivity(kind, msg) {
+  const feed = document.getElementById("activity"); if (!feed) return;
+  if (feed.querySelector(".empty")) feed.innerHTML = "";
+  const row = document.createElement("div");
+  row.innerHTML = `<strong>${new Date().toLocaleTimeString()}</strong> \u00b7 ${kind} \u00b7 ${msg}`;
+  feed.prepend(row);
+  while (feed.children.length > 25) feed.removeChild(feed.lastChild);
+}
 
 if (token && me) enterApp(); else show("auth");
 </script>

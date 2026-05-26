@@ -303,8 +303,67 @@ adaptive-web-agent/
 │   ├── generate_embeddings.py         # Pre-generate embeddings
 │   ├── warm_cache.py                  # Warm up cache
 │   └── benchmark.py                   # Run benchmarks
-│
-├── k8s/                               # Kubernetes manifests
+│├── frontend/                          # React SPA dashboard (see frontend-spec.md)
+│   ├── index.html                     # Vite entry HTML
+│   ├── package.json                   # NPM dependencies (React, Vite, Tailwind, Recharts, dnd-kit, FullCalendar)
+│   ├── tsconfig.json                  # TypeScript config
+│   ├── vite.config.ts                 # Vite config (proxies /api and /ws to backend in dev)
+│   ├── tailwind.config.ts             # Tailwind + design tokens
+│   ├── postcss.config.js
+│   ├── .env.example                   # VITE_API_URL, VITE_WS_URL
+│   ├── public/                        # Static assets (favicon, og image)
+│   ├── dist/                          # Production build output (served by FastAPI)
+│   └── src/
+│       ├── main.tsx                   # Bootstrap: Router + QueryClient + Zustand
+│       ├── App.tsx                    # Route table + AppShell
+│       ├── routes/                    # One file per top-level view
+│       │   ├── Login.tsx
+│       │   ├── Register.tsx
+│       │   ├── Overview.tsx           # KPI cards + charts + live activity
+│       │   ├── Discover.tsx           # Criteria + crawl + import-by-URL
+│       │   ├── Matches.tsx            # Scored jobs list + apply CTA
+│       │   ├── Pipeline.tsx           # Kanban board (Applied→Screening→Interview→Offer)
+│       │   ├── Interviews.tsx         # FullCalendar view
+│       │   ├── Knowledge.tsx          # Q&A KB browser
+│       │   ├── Profiles.tsx
+│       │   ├── Sessions.tsx
+│       │   └── Settings.tsx
+│       ├── components/
+│       │   ├── layout/                # AppShell, Sidebar, TopBar
+│       │   ├── kpi/                   # KpiCard, AutonomyGauge, TokenSavingsBar
+│       │   ├── charts/                # Recharts wrappers (autonomy, tokens, funnel, triggers)
+│       │   ├── kanban/                # KanbanBoard, KanbanColumn, ApplicationCard (dnd-kit)
+│       │   ├── jobs/                  # JobCard, JobFilters, ImportJobModal, ApplyModal
+│       │   ├── forms/                 # CriteriaForm, ProfileForm, FieldArray (chip input)
+│       │   └── ui/                    # Primitives: Button, Input, Modal, Toast, Tabs
+│       ├── api/                       # Typed API client
+│       │   ├── client.ts              # ky instance with auth header + 401 refresh
+│       │   ├── auth.ts
+│       │   ├── jobs.ts                # crawl, list, import
+│       │   ├── matches.ts
+│       │   ├── applications.ts        # create, list, updateStatus
+│       │   ├── analytics.ts
+│       │   ├── profiles.ts
+│       │   ├── intelligence.ts
+│       │   ├── sessions.ts
+│       │   └── types.ts               # Generated from openapi.json (CI-enforced)
+│       ├── hooks/
+│       │   ├── useAuth.ts
+│       │   ├── useWebSocket.ts        # Auto-reconnect WS client
+│       │   ├── useLiveApplications.ts # Patches TanStack cache from WS events
+│       │   └── useDebounced.ts
+│       ├── stores/
+│       │   ├── authStore.ts           # Zustand: token, user
+│       │   └── notificationStore.ts   # Toast queue
+│       ├── styles/
+│       │   ├── globals.css            # Tailwind + design tokens
+│       │   └── theme.ts               # Token mirror for Recharts
+│       ├── lib/
+│       │   ├── format.ts              # currency, relative time, percent
+│       │   ├── score.ts               # score → color/label bucket
+│       │   └── ws.ts                  # WebSocket client w/ exponential backoff
+│       └── test/                      # Vitest + Testing Library + Playwright E2E
+│├── k8s/                               # Kubernetes manifests
 │   ├── namespace.yaml                 # Namespace definition
 │   ├── configmap.yaml                 # Configuration
 │   ├── secrets.yaml                   # Secrets (template)

@@ -248,11 +248,32 @@ class CrawlRequest(BaseModel):
     locations: list[str] | None = None
 
 
+class JobImportRequest(BaseModel):
+    url: str
+    title: str | None = None
+    company: str | None = None
+    location: str | None = None
+    description: str | None = None
+    salary_min: int | None = None
+    salary_max: int | None = None
+    remote_type: str | None = None
+    tech_stack: list[str] | None = None
+    easy_apply: bool = False
+    auto_scrape: bool = True
+
+
 class ApplicationCreate(BaseModel):
     job_id: uuid.UUID
     profile_id: uuid.UUID | None = None
     send_outreach_email: bool = True
     preview_mode: bool = False
+
+
+class ApplicationStatusUpdate(BaseModel):
+    status: Literal[
+        "applied", "screening", "interview", "offer", "accepted", "rejected", "withdrawn"
+    ]
+    notes: str | None = None
 
 
 class ApplicationOut(ORMBase):

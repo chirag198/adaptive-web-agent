@@ -98,8 +98,11 @@ class JobMatcherService:
     ) -> dict:
         # Title — semantic similarity
         title_score = 0
-        if job.title_embedding and title_target_emb:
-            title_score = int(max(0, cosine_similarity(job.title_embedding, title_target_emb)) * 100)
+        title_emb = (
+            list(job.title_embedding) if job.title_embedding is not None else None
+        )
+        if title_emb and title_target_emb:
+            title_score = int(max(0, cosine_similarity(title_emb, title_target_emb)) * 100)
 
         # Deal-breaker: excluded keywords in title → title_score = 0
         title_lower = job.title.lower()
