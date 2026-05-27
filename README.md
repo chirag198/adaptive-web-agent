@@ -536,10 +536,10 @@ A: Typically reaches 85%+ autonomy within 3 months of regular use.
 
 ## Contact
 
-**Project Maintainer**: Your Name
-**Email**: your.email@example.com
-**Website**: https://yourdomain.com
-**GitHub**: https://github.com/yourusername/adaptive-web-agent
+**Project Maintainer**: Chirag Gulati
+**Email**: chirag.gulati@gmail.com
+**Website**: https://cgulati198.com
+**GitHub**: https://github.com/cgulati198/adaptive-web-agent
 
 ---
 
