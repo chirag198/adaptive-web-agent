@@ -65,25 +65,44 @@ async def crawl(
             JobSearchCriteria.user_id == user.user_id, JobSearchCriteria.is_active.is_(True)
         )
     )
-    queries = payload.queries or (criteria.job_titles if criteria else ["Software Engineer"])
+
+    # Load user's default profile once — needed for resume-derived queries
+    # and company sources.
+    from src.models import Profile
+
+    default_profile = await db.scalar(
+        select(Profile).where(
+            Profile.user_id == user.user_id,
+            Profile.is_default.is_(True),
+            Profile.deleted_at.is_(None),
+        )
+    )
+    profile_data = (default_profile.profile_data or {}) if default_profile else {}
+
+    queries = payload.queries
+    if not queries and criteria and criteria.job_titles:
+        queries = list(criteria.job_titles)
+    if not queries and profile_data.get("resume_skills"):
+        # Smart fallback: derive queries from the parsed resume so users
+        # don't have to enter keywords.
+        from src.services.resume_parser import derive_search_queries
+
+        queries = derive_search_queries(
+            {
+                "titles": profile_data.get("resume_titles") or [],
+                "skills": profile_data.get("resume_skills") or [],
+                "seniority": profile_data.get("resume_seniority"),
+            }
+        )
+    if not queries:
+        queries = ["Software Engineer"]
+
     locations = payload.locations or (criteria.locations if criteria else ["Remote"])
 
     # Pull company sources from request OR user's default profile.profile_data
     company_sources = payload.company_sources
     if company_sources is None:
-        from src.models import Profile
-
-        default_profile = await db.scalar(
-            select(Profile).where(
-                Profile.user_id == user.user_id,
-                Profile.is_default.is_(True),
-                Profile.deleted_at.is_(None),
-            )
-        )
-        if default_profile and default_profile.profile_data:
-            company_sources = default_profile.profile_data.get("company_sources") or []
-        else:
-            company_sources = []
+        company_sources = profile_data.get("company_sources") or []
 
     from src.services.job_crawler import default_scanners
 
@@ -96,6 +115,8 @@ async def crawl(
         "jobs_matched": len(matches),
         "per_source": per_source,
         "jobs_total_in_db": int(total_jobs or 0),
+        "queries_used": queries,
+        "locations_used": locations,
     }
 
 

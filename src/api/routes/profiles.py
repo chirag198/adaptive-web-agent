@@ -95,7 +95,18 @@ async def _get_default_profile(db: AsyncSession, user_id: uuid.UUID) -> Profile:
             .limit(1)
         )
     if not profile:
-        raise HTTPException(404, "No profile found. Create a profile first.")
+        # Auto-create one — this only happens for legacy accounts predating
+        # the registration auto-create.
+        profile = Profile(
+            user_id=user_id,
+            name="Default",
+            description="Default profile (auto-created)",
+            profile_type="professional",
+            is_default=True,
+            profile_data={},
+        )
+        db.add(profile)
+        await db.flush()
     return profile
 
 
@@ -114,6 +125,52 @@ async def get_resume_meta(
         "content_type": data.get("resume_content_type"),
         "uploaded_at": data.get("resume_uploaded_at"),
         "size_bytes": data.get("resume_size_bytes"),
+        "parsed": {
+            "skills": data.get("resume_skills") or [],
+            "titles": data.get("resume_titles") or [],
+            "yoe": data.get("resume_yoe"),
+            "seniority": data.get("resume_seniority"),
+            "summary": data.get("resume_summary") or "",
+        },
+    }
+
+
+@router.post("/me/resume/analyze")
+async def analyze_resume(
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Re-parse the user's existing resume (for legacy uploads or after parser updates)."""
+    from sqlalchemy.orm.attributes import flag_modified
+
+    from src.services.resume_parser import extract_text, parse_resume
+
+    profile = await _get_default_profile(db, user.user_id)
+    data = dict(profile.profile_data or {})
+    path = data.get("resume_path")
+    if not path or not Path(path).exists():
+        raise HTTPException(404, "No resume uploaded")
+    raw = extract_text(path, content_type=data.get("resume_content_type"))
+    parsed = parse_resume(raw)
+    data.update(
+        {
+            "resume_skills": parsed["skills"],
+            "resume_titles": parsed["titles"],
+            "resume_yoe": parsed["yoe"],
+            "resume_seniority": parsed["seniority"],
+            "resume_summary": parsed["summary"],
+            "resume_text": parsed["text"],
+        }
+    )
+    profile.profile_data = data
+    flag_modified(profile, "profile_data")
+    await db.flush()
+    return {
+        "skills": parsed["skills"],
+        "titles": parsed["titles"],
+        "yoe": parsed["yoe"],
+        "seniority": parsed["seniority"],
+        "summary": parsed["summary"],
     }
 
 
@@ -167,6 +224,12 @@ async def upload_resume(
 
     from datetime import UTC, datetime
 
+    # Parse resume → skills/titles/YoE/seniority for smart matching
+    from src.services.resume_parser import extract_text, parse_resume
+
+    raw_text = extract_text(dest, content_type=file.content_type)
+    parsed = parse_resume(raw_text)
+
     data = dict(profile.profile_data or {})
     data.update(
         {
@@ -175,6 +238,12 @@ async def upload_resume(
             "resume_content_type": file.content_type,
             "resume_uploaded_at": datetime.now(UTC).isoformat(),
             "resume_size_bytes": len(contents),
+            "resume_skills": parsed["skills"],
+            "resume_titles": parsed["titles"],
+            "resume_yoe": parsed["yoe"],
+            "resume_seniority": parsed["seniority"],
+            "resume_summary": parsed["summary"],
+            "resume_text": parsed["text"],
         }
     )
     profile.profile_data = data
@@ -190,6 +259,13 @@ async def upload_resume(
         "content_type": data["resume_content_type"],
         "uploaded_at": data["resume_uploaded_at"],
         "size_bytes": data["resume_size_bytes"],
+        "parsed": {
+            "skills": parsed["skills"],
+            "titles": parsed["titles"],
+            "yoe": parsed["yoe"],
+            "seniority": parsed["seniority"],
+            "summary": parsed["summary"],
+        },
     }
 
 

@@ -158,8 +158,10 @@
         <button id="btnUploadResume">Upload</button>
         <button id="btnDownloadResume" class="secondary" disabled>Download</button>
         <button id="btnDeleteResume" class="secondary" disabled>Remove</button>
+        <button id="btnReanalyzeResume" class="secondary" disabled>Re-analyze</button>
       </div>
       <div id="resumeOut" class="stat-sub" style="margin-top:10px;"></div>
+      <div id="resumeParsed" style="margin-top:14px;"></div>
     </div>
 
     <div class="card" style="margin-top:16px;">
@@ -225,11 +227,14 @@ ashby:notion"></textarea>
           <label style="margin:0;">Min score</label>
           <input id="mMinScore" type="number" value="70" style="width:80px;" />
           <button id="btnLoadMatches" class="secondary">Reload</button>
+          <button id="btnQuickApply">⚡ Quick apply top 5</button>
         </div>
       </div>
+      <p class="stat-sub" style="margin:8px 0 0 0;">Click <strong>Apply</strong> on any row to submit your application (with your resume attached). Use <strong>Quick apply top 5</strong> to apply to your highest-scoring unapplied matches in one go.</p>
+      <div id="matchesBanner" class="stat-sub" style="margin-top:8px;"></div>
       <table style="margin-top:12px;">
-        <thead><tr><th>Score</th><th>Title</th><th>Company</th><th>Location</th><th>Salary</th><th>Status</th><th></th></tr></thead>
-        <tbody id="matchesBody"><tr><td colspan="7" class="empty">Run "Crawl jobs now" to populate matches.</td></tr></tbody>
+        <thead><tr><th>Score</th><th>Title</th><th>Company</th><th>Location</th><th>Salary</th><th>Why it matched</th><th>Status</th><th></th></tr></thead>
+        <tbody id="matchesBody"><tr><td colspan="8" class="empty">Run "Crawl jobs now" to populate matches.</td></tr></tbody>
       </table>
     </div>
   </section>
@@ -391,11 +396,13 @@ async function doCrawl(targetEl) {
     clearInterval(tick);
     const bd = r.per_source ? Object.entries(r.per_source).map(([k,v])=>`${k}:${v}`).join(" \u00b7 ") : "";
     const total = r.jobs_total_in_db != null ? ` \u00b7 ${r.jobs_total_in_db} total in DB` : "";
+    const q = (r.queries_used || []).slice(0, 4).join(", ");
+    const queriesLine = q ? `<br><span class="stat-sub">Searched for: <strong>${q}</strong> in ${(r.locations_used||[]).join(", ") || "—"}</span>` : "";
     const headline = r.jobs_discovered > 0
-      ? `\u2705 Found ${r.jobs_discovered} new jobs (${bd}) \u00b7 ${r.jobs_matched} matches re-scored${total}`
-      : `\u2139\ufe0f No new jobs this run (${bd || "all sources returned duplicates"}) \u00b7 ${r.jobs_matched} matches re-scored${total}`;
-    crawlOut.textContent = headline;
-    if (targetEl) targetEl.textContent = headline;
+      ? `\u2705 Found ${r.jobs_discovered} new jobs (${bd}) \u00b7 ${r.jobs_matched} matches re-scored${total}${queriesLine}`
+      : `\u2139\ufe0f No new jobs this run (${bd || "all sources returned duplicates"}) \u00b7 ${r.jobs_matched} matches re-scored${total}${queriesLine}`;
+    crawlOut.innerHTML = headline;
+    if (targetEl) targetEl.innerHTML = headline;
     refreshAll();
   } catch(e){
     clearInterval(tick);
@@ -443,26 +450,65 @@ document.getElementById("btnImportApply").onclick = () => doImport(true);
 
 async function loadMatches() {
   try {
+    // Banner: nudge resume upload if missing
+    try {
+      const rmeta = await api("/profiles/me/resume");
+      const banner = document.getElementById("matchesBanner");
+      if (!rmeta.has_resume) {
+        banner.innerHTML = `<span style="color:#e6a23c;">\u26a0 No resume on file.</span> Upload one on the <strong>Resume</strong> tab — match quality and application success rate jump significantly with a resume attached.`;
+      } else {
+        banner.textContent = "";
+      }
+    } catch {}
+
     const matches = await api(`/job-search/matches?min_score=${mMinScore.value}&limit=100`);
     const jobs = await api("/job-search/jobs?limit=500");
     const jobMap = Object.fromEntries(jobs.map(j => [j.job_id, j]));
-    if (!matches.length) { matchesBody.innerHTML = `<tr><td colspan="7" class="empty">No matches at this threshold.</td></tr>`; return; }
+    if (!matches.length) { matchesBody.innerHTML = `<tr><td colspan="8" class="empty">No matches at this threshold. Try lowering the min score, or run "Crawl jobs now".</td></tr>`; return; }
     matchesBody.innerHTML = matches.map(m => {
       const j = jobMap[m.job_id] || {};
       const salary = j.salary_min ? `$${(j.salary_min/1000)|0}K${j.salary_max?`–${(j.salary_max/1000)|0}K`:""}` : "—";
+      const matched = (m.matched_skills || []).slice(0, 4).join(", ");
+      const reason = matched
+        ? `<span class="stat-sub">title ${m.title_score||0} · skills ${m.skills_score||0}${matched ? ` (${matched})` : ""}</span>`
+        : `<span class="stat-sub">title ${m.title_score||0} · skills ${m.skills_score||0}</span>`;
+      const applied = (m.user_status && m.user_status !== "new");
+      const applyBtn = applied
+        ? `<button class="secondary" disabled>${m.user_status}</button>`
+        : `<button onclick="applyJob('${m.job_id}', this)">Apply</button>`;
+      const url = j.application_url || j.url;
+      const viewLink = url ? ` <a href="${url}" target="_blank" rel="noopener" class="stat-sub">view</a>` : "";
       return `<tr>
         <td><span class="score ${scoreClass(m.overall_score)}">${m.overall_score}</span></td>
-        <td>${j.title || "—"}</td>
+        <td>${j.title || "—"}${viewLink}</td>
         <td>${j.company || "—"}</td>
         <td>${j.location || "—"}</td>
         <td>${salary}</td>
+        <td>${reason}</td>
         <td>${pill(m.user_status)}</td>
-        <td><button onclick="applyJob('${m.job_id}', this)">Apply</button></td>
+        <td>${applyBtn}</td>
       </tr>`;
     }).join("");
   } catch(e){ toast(e.message, true); }
 }
 document.getElementById("btnLoadMatches").onclick = loadMatches;
+document.getElementById("btnQuickApply").onclick = async () => {
+  try {
+    const matches = await api(`/job-search/matches?min_score=${mMinScore.value}&limit=20`);
+    const targets = matches.filter(m => !m.user_status || m.user_status === "new").slice(0, 5);
+    if (!targets.length) { toast("No unapplied matches at this threshold."); return; }
+    if (!confirm(`Apply to ${targets.length} jobs? Your resume will be attached.`)) return;
+    let ok = 0;
+    for (const m of targets) {
+      try {
+        await api("/job-search/applications", { method:"POST", body: JSON.stringify({ job_id: m.job_id }) });
+        ok++;
+      } catch(e){ console.warn("apply failed", m.job_id, e.message); }
+    }
+    toast(`Applied to ${ok}/${targets.length} jobs.`);
+    loadMatches(); refreshAll();
+  } catch(e){ toast(e.message, true); }
+};
 
 window.applyJob = async (jobId, btn) => {
   btn.disabled = true; btn.textContent = "Applying…";
@@ -604,20 +650,41 @@ async function loadResume() {
   const status = document.getElementById("resumeStatus");
   const dl = document.getElementById("btnDownloadResume");
   const del = document.getElementById("btnDeleteResume");
+  const reanalyze = document.getElementById("btnReanalyzeResume");
+  const parsedBox = document.getElementById("resumeParsed");
   status.textContent = "Loading…";
   try {
     const r = await api("/profiles/me/resume");
     if (r.has_resume) {
       const when = r.uploaded_at ? new Date(r.uploaded_at).toLocaleString() : "";
       status.innerHTML = `<span style="color:#62d47a;">\u2713 Resume on file:</span> <strong>${r.filename}</strong> &middot; ${fmtBytes(r.size_bytes)} &middot; uploaded ${when}`;
-      dl.disabled = false; del.disabled = false;
+      dl.disabled = false; del.disabled = false; reanalyze.disabled = false;
+      renderParsedResume(r.parsed);
     } else {
-      status.innerHTML = `<span style="color:#e6a23c;">\u26a0 No resume uploaded.</span> Applications will be submitted without an attached resume.`;
-      dl.disabled = true; del.disabled = true;
+      status.innerHTML = `<span style="color:#e6a23c;">\u26a0 No resume uploaded.</span> Once you upload, we'll auto-detect your skills, titles, and years of experience and use that to find matching jobs (including adjacent roles like PM if your background fits).`;
+      dl.disabled = true; del.disabled = true; reanalyze.disabled = true;
+      parsedBox.innerHTML = "";
     }
   } catch (e) {
     status.textContent = "Failed to load: " + e.message;
   }
+}
+
+function renderParsedResume(p) {
+  const box = document.getElementById("resumeParsed");
+  if (!p || (!p.skills?.length && !p.titles?.length && !p.yoe && !p.seniority)) {
+    box.innerHTML = `<p class="stat-sub">Couldn't extract structured info — click <strong>Re-analyze</strong> after upload.</p>`;
+    return;
+  }
+  const skills = (p.skills || []).slice(0, 30).map(s => `<span class="pill">${s}</span>`).join(" ");
+  const titles = (p.titles || []).slice(0, 10).map(s => `<span class="pill">${s}</span>`).join(" ");
+  box.innerHTML = `
+    <h3 style="margin:0 0 6px 0;">What we learned from your resume</h3>
+    <p class="stat-sub" style="margin:4px 0;"><strong>Seniority:</strong> ${p.seniority || "—"} &middot; <strong>Years of experience:</strong> ${p.yoe ?? "—"}</p>
+    <p class="stat-sub" style="margin:4px 0;"><strong>Detected titles</strong> (we'll search for these and adjacent roles): ${titles || "<em>none detected</em>"}</p>
+    <p class="stat-sub" style="margin:4px 0;"><strong>Detected skills:</strong> ${skills || "<em>none detected</em>"}</p>
+    <p class="stat-sub" style="margin-top:8px;">Click <strong>Crawl jobs now</strong> on the Overview tab — we'll automatically search for these titles across all your job boards.</p>
+  `;
 }
 document.getElementById("btnUploadResume").onclick = async () => {
   const out = document.getElementById("resumeOut");
@@ -635,7 +702,7 @@ document.getElementById("btnUploadResume").onclick = async () => {
     const text = await r.text();
     let data = null; try { data = text ? JSON.parse(text) : null; } catch { data = text; }
     if (!r.ok) throw new Error(formatErr(data) || ("HTTP " + r.status));
-    out.innerHTML = `<span style="color:#62d47a;">\u2713 Uploaded ${data.filename} (${fmtBytes(data.size_bytes)})</span>`;
+    out.innerHTML = `<span style="color:#62d47a;">\u2713 Uploaded ${data.filename} (${fmtBytes(data.size_bytes)})</span> — parsed ${(data.parsed?.skills||[]).length} skills, ${(data.parsed?.titles||[]).length} titles, YoE: ${data.parsed?.yoe ?? "—"}`;
     document.getElementById("resumeFile").value = "";
     loadResume();
   } catch (e) {
@@ -667,6 +734,17 @@ document.getElementById("btnDeleteResume").onclick = async () => {
       const t = await r.text(); throw new Error(t || ("HTTP " + r.status));
     }
     out.textContent = "Removed.";
+    loadResume();
+  } catch (e) {
+    out.innerHTML = `<span style="color:#ff6b6b;">${e.message}</span>`;
+  }
+};
+document.getElementById("btnReanalyzeResume").onclick = async () => {
+  const out = document.getElementById("resumeOut");
+  out.textContent = "Analyzing…";
+  try {
+    const r = await api("/profiles/me/resume/analyze", { method: "POST" });
+    out.innerHTML = `<span style="color:#62d47a;">\u2713 Re-analyzed</span> — ${(r.skills||[]).length} skills, ${(r.titles||[]).length} titles, YoE: ${r.yoe ?? "—"}`;
     loadResume();
   } catch (e) {
     out.innerHTML = `<span style="color:#ff6b6b;">${e.message}</span>`;

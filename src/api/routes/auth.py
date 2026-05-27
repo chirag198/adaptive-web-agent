@@ -48,6 +48,22 @@ async def register(payload: RegisterRequest, db: AsyncSession = Depends(get_db))
     )
     db.add(user)
     await db.flush()
+
+    # Auto-create a default profile so resume upload / company sources work
+    # immediately without a separate setup step.
+    from src.models import Profile
+
+    db.add(
+        Profile(
+            user_id=user.user_id,
+            name="Default",
+            description="Default profile (auto-created)",
+            profile_type="professional",
+            is_default=True,
+            profile_data={},
+        )
+    )
+    await db.flush()
     access, expires = create_access_token(str(user.user_id))
     refresh = create_refresh_token(str(user.user_id))
     return AuthResponse(

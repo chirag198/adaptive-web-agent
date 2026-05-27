@@ -33,14 +33,32 @@ class JobMatcherService:
                 JobSearchCriteria.user_id == user_id, JobSearchCriteria.is_active.is_(True)
             )
         )
-        if not criteria:
-            return []
         profile = await self.db.scalar(
             select(Profile).where(Profile.user_id == user_id, Profile.is_default.is_(True))
         )
-        skills = _extract_skills(profile.profile_data if profile else {})
+        profile_data = (profile.profile_data or {}) if profile else {}
+
+        # Synthesize criteria from resume if user hasn't set any — so matches
+        # work out-of-the-box right after resume upload.
+        if not criteria:
+            resume_titles = profile_data.get("resume_titles") or []
+            resume_skills = profile_data.get("resume_skills") or []
+            if not resume_titles and not resume_skills:
+                return []
+            # Do NOT pass profile_id (not a valid JobSearchCriteria arg)
+            criteria = JobSearchCriteria(
+                user_id=user_id,
+                name="Auto (from resume)",
+                job_titles=resume_titles[:5] or ["Software Engineer"],
+                keywords=resume_skills[:20],
+                locations=["Remote"],
+                remote_only=False,
+                is_active=False,  # synthetic — don't persist as the user's criteria
+            )
+
+        skills = _extract_skills(profile_data)
         title_target = " ".join(criteria.job_titles)
-        title_target_emb = embed_text(title_target)
+        title_target_emb = embed_text(title_target) if title_target else None
 
         # Pick candidate jobs
         stmt = select(Job).where(Job.status == "active")
@@ -103,6 +121,8 @@ class JobMatcherService:
         )
         if title_emb and title_target_emb:
             title_score = int(max(0, cosine_similarity(title_emb, title_target_emb)) * 100)
+        else:
+            title_score = 50
 
         # Deal-breaker: excluded keywords in title → title_score = 0
         title_lower = job.title.lower()
@@ -123,8 +143,12 @@ class JobMatcherService:
         # Location
         location_score = self._location_score(job, criteria)
 
-        # Experience
-        exp_years = (profile.profile_data.get("professional", {}).get("experience_years") if profile else None) or 0
+        # Experience: prefer resume YoE, fall back to profile field
+        exp_years = (
+            (profile.profile_data.get("resume_yoe") if profile else None)
+            or (profile.profile_data.get("professional", {}).get("experience_years") if profile else None)
+            or 0
+        )
         exp_score = self._experience_score(job.experience_level, exp_years)
 
         # Salary
@@ -187,5 +211,7 @@ class JobMatcherService:
 
 
 def _extract_skills(profile_data: dict) -> set[str]:
-    raw = (profile_data.get("professional", {}) or {}).get("skills", []) or []
+    raw: list = list((profile_data.get("professional", {}) or {}).get("skills", []) or [])
+    # Include resume-derived skills — these are the primary source post-upload
+    raw.extend(profile_data.get("resume_skills") or [])
     return {str(s).lower().strip() for s in raw if s}
